@@ -1,0 +1,45 @@
+# 資料集、權重、訓練輸出不進 git
+runs/
+_runtime/
+datasets_out/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.ckpt
+*.safetensors
+*.npy
+*.npz
+*.zip
+*.7z
+*.tar*
+*.cache
+# 影像與文件（圖表由 paper/ 的腳本重新產生）
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.tif
+*.tiff
+*.gif
+*.mp4
+*.avi
+*.docx
+*.pptx
+*.xlsx
+*.pdf
+# Python / Node / 環境
+__pycache__/
+*.py[cod]
+.venv*/
+venv/
+node_modules/
+.ipynb_checkpoints/
+# 本機專用
+.env.handoff
+*.log
+pipeline_before_*.py
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
