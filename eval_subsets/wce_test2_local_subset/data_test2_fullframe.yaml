@@ -1,0 +1,8 @@
+# 無 path：以本 yaml 所在資料夾為資料集根目錄
+train: images/train
+val: images/val
+test: list_test2_fullframe.txt
+names:
+  0: bleeding
+  1: polyp
+nc: 2
