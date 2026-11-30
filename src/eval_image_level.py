@@ -3,7 +3,7 @@
 並掃描信心門檻，找出 P ≥ 0.9 時的 R 等操作點。框級評估（pipeline.py eval）照舊保留，這支只是加上去。
 
     # 一次比較 v4b 與 v6（各自用自己的資料集與 imgsz；結果與比較表都會寫出）
-    python eval_image_level.py --env pipeline_v4b_neg10.env --env pipeline_v6.env --out runs\\compare_v4b_v6
+    python eval_image_level.py --env pipeline_v4b_neg10.env --env pipeline_v6.env --env pipeline_v7_800.env --out runs\\compare_v4b_v6_v7
 
 定義
   * 影像的「真值」：該影像有任何一個該類別的框 = 陽性，否則陰性（取自 manifest 的 bleeding_boxes / polyp_boxes）。
@@ -45,7 +45,8 @@ P_TARGET = 0.90
 R_TARGET = 0.90
 # which val group chooses each class's threshold
 SELECT_GROUP = {"bleeding": "val__capsule", "polyp": "val"}
-KEY_GROUPS = ["val", "val__capsule", "test", "test__capsule", "test__colonoscopy", "test_external"]
+KEY_GROUPS = ["val", "val__capsule", "test", "test__capsule", "test__colonoscopy", "test_external",
+              "val__polypgen", "val__real_colon", "test__polypgen", "test__real_colon"]
 
 
 def log(m=""):
