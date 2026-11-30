@@ -46,6 +46,13 @@ DEFAULTS = {
     "CALIB_IMAGES": "1024", "CALIB_BATCH": "4",
     "QAT_EPOCHS": "30", "QAT_BATCH": "16", "QAT_PATIENCE": "10", "QAT_LR0": "0.00001", "QAT_WEIGHT_DECAY": "0.0005",
     "POSTFOLD_EPOCHS": "5", "POSTFOLD_LR0": "0.000001",
+    # v9: reuse the FP32 checkpoints of another RUN_TAG (skip FP32 training); empty = train FP32 in this run
+    "FP32_FROM_RUN": "",
+    # v9: QAT/post-fold-only augmentation, e.g. QAT_MOSAIC=0.0; empty = same as the FP32 key (MOSAIC, ...)
+    "QAT_HSV_H": "", "QAT_HSV_S": "", "QAT_HSV_V": "", "QAT_DEGREES": "", "QAT_TRANSLATE": "", "QAT_SCALE": "",
+    "QAT_FLIPLR": "", "QAT_FLIPUD": "", "QAT_MOSAIC": "", "QAT_MIXUP": "", "QAT_COPY_PASTE": "", "QAT_ERASING": "",
+    # v9: after post-fold fine-tuning keep whichever of (folded, no fine-tune) / (fine-tuned) has the higher val fitness
+    "POSTFOLD_KEEP_BEST": "false",
     "EVAL_BATCH": "16", "ONNX_PARITY_IMAGES": "16",
 }
 
@@ -107,7 +114,18 @@ class Ctx:
         return self.rt / "data.yaml"
 
     def ckpt(self, run):
+        src = self.c.get("FP32_FROM_RUN", "")
+        if src and run in ("fp32_relu", "fp32_silu"):
+            return HERE / "runs" / src / run / "weights" / "best.pt"
         return self.runs / run / "weights" / "best.pt"
+
+    def qat_aug(self):
+        a = self.aug()
+        for k in a:
+            v = self.c.get("QAT_" + k.upper(), "")
+            if v != "":
+                a[k] = float(v)
+        return a
 
     def aug(self):
         return {"hsv_h": self.f("HSV_H"), "hsv_s": self.f("HSV_S"), "hsv_v": self.f("HSV_V"),
@@ -247,7 +265,24 @@ def resume_point(ctx: Ctx, run: str):
     return last
 
 
+def reuse_fp32(ctx: Ctx, stage: str) -> bool:
+    """FP32_FROM_RUN set: do not train, just check the other run's checkpoint and mark the stage done."""
+    src = ctx.c.get("FP32_FROM_RUN", "")
+    if not src:
+        return False
+    ck = ctx.ckpt(stage)
+    if stage == "fp32_silu" and not ck.exists():
+        mark_done(ctx, stage, {"skipped": True, "fp32_from_run": src})
+        return True
+    if not ck.exists():
+        raise SystemExit(f"FP32_FROM_RUN={src}，但找不到 {ck}")
+    mark_done(ctx, stage, {"checkpoint": ck, "reused_from_run": src})
+    return True
+
+
 def st_fp32_silu(ctx: Ctx):
+    if reuse_fp32(ctx, "fp32_silu"):
+        return
     if not ctx.b("RUN_SILU_BASELINE"):
         mark_done(ctx, "fp32_silu", {"skipped": True})
         return
@@ -270,6 +305,8 @@ def st_fp32_relu(ctx: Ctx):
     import torch.nn as nn
     from ultralytics import YOLO
     from qat_utils import make_trainers
+    if reuse_fp32(ctx, "fp32_relu"):
+        return
     ReLUTrainer, _ = make_trainers()
     o = train_overrides(ctx, "fp32_relu", ctx.i("FP32_EPOCHS"), ctx.i("FP32_BATCH"), ctx.i("FP32_PATIENCE"),
                         ctx.c["FP32_OPTIMIZER"], ctx.f("FP32_LR0"), {"model": ctx.pretrained, "amp": True})
@@ -332,7 +369,7 @@ def run_quant_training(ctx: Ctx, y, model, name, epochs, lr0):
     o = train_overrides(ctx, name, epochs, ctx.i("QAT_BATCH"), ctx.i("QAT_PATIENCE"), "AdamW", lr0,
                         {"model": str(ctx.ckpt("fp32_relu")), "pretrained": False, "amp": False,
                          "weight_decay": ctx.f("QAT_WEIGHT_DECAY"),
-                         "warmup_epochs": 0.0, "cos_lr": False})
+                         "warmup_epochs": 0.0, "cos_lr": False, **ctx.qat_aug()})
     t = QuantTrainer(overrides=o, _callbacks=y.callbacks)
     t.model = model
     t.train()
@@ -385,9 +422,24 @@ def st_fold(ctx: Ctx):
     out_dir.mkdir(parents=True, exist_ok=True)
     deploy = out_dir / "best.pt"
     if ctx.mode == "qat_then_fold" and ctx.i("POSTFOLD_EPOCHS") > 0:
+        if ctx.b("POSTFOLD_KEEP_BEST"):  # snapshot of the folded model before fine-tuning changes it in place
+            nofit = out_dir / "folded_no_finetune.pt"
+            save_quant_state(model, nofit, {"source": str(qat_best)})
         ft = run_quant_training(ctx, y, model, "int8_postfold_ft", ctx.i("POSTFOLD_EPOCHS"), ctx.f("POSTFOLD_LR0"))
         shutil.copy2(ft, deploy)
         res["postfold_finetune"] = str(ft)
+        if ctx.b("POSTFOLD_KEEP_BEST"):
+            def fit(m):
+                return 0.1 * m["map50"] + 0.9 * m["map50_95"]
+            _, dm = build_deploy(ctx, deploy)
+            v_ft, v_no = quick_val(ctx, dm), res["val_int8_folded_no_finetune"]
+            res["val_int8_postfold_ft"] = v_ft
+            if fit(v_no) > fit(v_ft):
+                shutil.copy2(nofit, deploy)
+                res["deploy_choice"] = "folded_no_finetune"
+            else:
+                res["deploy_choice"] = "postfold_finetune"
+            print("deploy choice:", res["deploy_choice"])
     else:
         save_quant_state(model, deploy, {"source": str(qat_best)})
     _, dm = build_deploy(ctx, deploy)
