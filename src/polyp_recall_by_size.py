@@ -18,7 +18,7 @@ from collections import defaultdict
 from pathlib import Path
 
 BINS = [(0, 0.005, "< 0.5%"), (0.005, 0.01, "0.5–1%"), (0.01, 0.03, "1–3%"), (0.03, 0.10, "3–10%"), (0.10, 1.01, "≥ 10%")]
-SOURCES = ["polypgen", "real_colon"]
+SOURCES = ["polypgen", "real_colon", "kvasir_seg", "cvc_clinicdb"]
 SPLITS = ["val", "test"]
 
 
