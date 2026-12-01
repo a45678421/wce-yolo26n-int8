@@ -53,6 +53,10 @@ DEFAULTS = {
     "QAT_FLIPLR": "", "QAT_FLIPUD": "", "QAT_MOSAIC": "", "QAT_MIXUP": "", "QAT_COPY_PASTE": "", "QAT_ERASING": "",
     # v9: after post-fold fine-tuning keep whichever of (folded, no fine-tune) / (fine-tuned) has the higher val fitness
     "POSTFOLD_KEEP_BEST": "false",
+    # v10: style_aug.py (cross-hospital image-quality augmentation + box-level polyp copy-paste); off by default
+    "STYLE_AUG": "false", "STYLE_BLUR_P": "0.15", "STYLE_JPEG_P": "0.25", "STYLE_JPEG_QMIN": "40",
+    "STYLE_GAMMA_P": "0.3", "STYLE_GAIN_P": "0.3", "STYLE_GAIN": "0.08", "STYLE_NOISE_P": "0.10", "STYLE_NOISE_MAX": "8",
+    "POLYP_PASTE_P": "0.0", "POLYP_PASTE_MIN_AREA": "0.004", "POLYP_PASTE_MAX_AREA": "0.08",
     "EVAL_BATCH": "16", "ONNX_PARITY_IMAGES": "16",
 }
 
@@ -627,6 +631,10 @@ def main():
         print(f"{a.stage} 已完成；要重跑請加 --force")
         return
     ctx.runs.mkdir(parents=True, exist_ok=True)
+    if a.stage in ("fp32_silu", "fp32_relu", "qat", "fold"):
+        if ctx.b("STYLE_AUG") or float(ctx.c["POLYP_PASTE_P"]) > 0:
+            import style_aug  # v10; needs style_aug.py next to pipeline.py
+            style_aug.install(ctx.c)
     globals()["st_" + a.stage](ctx)
 
 

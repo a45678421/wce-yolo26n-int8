@@ -38,7 +38,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 CLASSES = {0: "bleeding", 1: "polyp"}
 CLS_ZH = {"bleeding": "出血", "polyp": "息肉"}
-COLONOSCOPY_SOURCES = {"polypgen", "real_colon", "kvasir_seg", "cvc_clinicdb"}
+COLONOSCOPY_SOURCES = {"polypgen", "real_colon", "kvasir_seg", "cvc_clinicdb", "polypgen_sf", "polypsset"}
 SPLITS = ["val", "test", "test_external"]
 GRID = np.round(np.arange(0.01, 1.0, 0.01), 2)
 P_TARGET = 0.90
@@ -47,7 +47,7 @@ R_TARGET = 0.90
 SELECT_GROUP = {"bleeding": "val__capsule", "polyp": "val"}
 KEY_GROUPS = ["val", "val__capsule", "test", "test__capsule", "test__colonoscopy", "test_external",
               "val__polypgen", "val__real_colon", "test__polypgen", "test__real_colon",
-              "test__kvasir_seg", "test__cvc_clinicdb"]
+              "test__kvasir_seg", "test__cvc_clinicdb", "test__polypgen_sf", "test__polypsset"]
 
 
 def log(m=""):
@@ -448,6 +448,8 @@ def main():
     ap.add_argument("--out", default="", help="多個 run 的比較表輸出資料夾")
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--force", action="store_true", help="忽略已存的 scores_*.csv，重新推論")
+    ap.add_argument("--dataset", default="", help="v10：改用這個資料集的 manifest 評估所有 run（例如用 v10 資料集評估 v8 / v9b，"
+                    "才有 test__polypsset 等新分組）。結果寫到 runs\\<RUN_TAG>\\results\\on_<資料集名稱>\\，不覆蓋原本的結果")
     a = ap.parse_args()
     sys.path.insert(0, str(HERE))
     import os
@@ -456,6 +458,10 @@ def main():
     runs = {}
     for env in a.env:
         ctx = Ctx(env)
+        if a.dataset:
+            ds = Path(a.dataset).resolve()
+            if ds != ctx.dataset:
+                ctx.dataset, ctx.results = ds, ctx.results / f"on_{ds.name}"
         log(f"\n== {ctx.c['RUN_TAG']}（{ctx.dataset.name}，imgsz={ctx.imgsz}）")
         metrics, curves = evaluate_run(ctx, [m.strip() for m in a.models.split(",") if m.strip()], a.batch, a.force)
         runs[ctx.c["RUN_TAG"]] = (ctx, metrics, curves)

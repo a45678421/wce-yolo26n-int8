@@ -18,7 +18,7 @@ from collections import defaultdict
 from pathlib import Path
 
 BINS = [(0, 0.005, "< 0.5%"), (0.005, 0.01, "0.5–1%"), (0.01, 0.03, "1–3%"), (0.03, 0.10, "3–10%"), (0.10, 1.01, "≥ 10%")]
-SOURCES = ["polypgen", "real_colon", "kvasir_seg", "cvc_clinicdb"]
+SOURCES = ["polypgen", "real_colon", "kvasir_seg", "cvc_clinicdb", "polypgen_sf", "polypsset"]
 SPLITS = ["val", "test"]
 
 
@@ -66,6 +66,9 @@ def main():
     for spec in a.run:
         name, _, d = spec.partition("=")
         il = Path(d) / "results" / "image_level"
+        alt = Path(d) / "results" / f"on_{root.name}" / "image_level"  # v10: eval_image_level.py --dataset
+        if alt.exists():
+            il = alt
         th = json.loads((il / "thresholds_val.json").read_text(encoding="utf-8"))[f"{a.model}/polyp"]
         t90, tf1 = th["t_P90"], th["t_F1"]
         score = {}
