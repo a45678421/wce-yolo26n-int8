@@ -1,0 +1,43 @@
+exec(open('figs.py').read().split('# 1 training curve')[0])
+V=['v4b\n640','v6\n640 前處理','v7\n800 上下翻轉','v8\n+Kvasir-SEG/CVC']
+x=np.arange(4)
+def ln(ax,y,c,l,ls='-',m='o',dy=6):
+    ax.plot(x,y,ls=ls,marker=m,color=c,label=l,lw=2,ms=6)
+    for xi,yi in zip(x,y): ax.annotate(f'{yi:.3f}',(xi,yi),textcoords='offset points',xytext=(0,dy),ha='center',va='bottom' if dy>0 else 'top',fontsize=7,color=c)
+# V1 overall box mAP50
+fig,axs=plt.subplots(1,2,figsize=(11,3.8),sharey=True)
+for ax,(t,d) in zip(axs,[('(a) INT8 部署',{'val':[.486,.453,.504,.498],'test':[.476,.435,.481,.602],'test_external':[.660,.600,.630,.642]}),
+                         ('(b) FP32',{'val':[.499,.471,.510,.513],'test':[.474,.449,.491,.612],'test_external':[.655,.595,.630,.641]})]):
+    for (k,v),c,dy in zip(d.items(),['#E07B24','#2F6DB5','#1B7F5B'],[6,-8,6]): ln(ax,v,c,k,dy=dy)
+    ax.set_xticks(x,V,fontsize=8.5);ax.set_title(t);ax.set_ylim(0.35,0.75);ax.axvspan(2.5,3.5,color='#F2F2F2',zorder=0)
+axs[0].set_ylabel('框級 mAP50');axs[0].legend(fontsize=8,loc='lower left',ncol=3)
+fig.suptitle('各版本框級整體 mAP50（灰底：v8 的 test 含新加入資料集的 held-out，不可直接比較）',fontsize=10)
+save('v1_versions_overall.png')
+# V2 per-class INT8 box AP50 on comparable subsets
+fig,axs=plt.subplots(1,2,figsize=(11,4.4),sharey=True)
+ln(axs[0],[.574,.520,.587,.586],'#C0392B','val 出血',dy=-8)
+ln(axs[0],[.692,.674,.713,.704],'#E07B24','test SEE-AI（出血）',ls='--',m='s')
+ln(axs[0],[.660,.600,.630,.642],'#8E44AD','test_external（出血）',ls=':',m='^',dy=6)
+axs[0].set_title('(a) 出血')
+ln(axs[1],[.399,.386,.421,.409],'#2F6DB5','val 息肉',dy=-8)
+ln(axs[1],[.457,.332,.427,.453],'#1B7F5B','test REAL-Colon',ls='--',m='s')
+ln(axs[1],[.066,.046,.101,.066],'#7A7A7A','test PolypGen',ls=':',m='^')
+axs[1].set_title('(b) 息肉')
+for ax in axs: ax.set_xticks(x,V,fontsize=8.5);ax.set_ylim(0,0.8);ax.legend(fontsize=8,loc='upper center',bbox_to_anchor=(0.5,-0.2),ncol=3,frameon=False)
+axs[0].set_ylabel('框級 AP50（INT8 部署）')
+fig.suptitle('各版本分類別框級 AP50（只列四個版本都相同的子集）',fontsize=10.5)
+save('v2_versions_per_class.png')
+# V3 image-level AP INT8
+fig,axs=plt.subplots(1,2,figsize=(11,4.6))
+ln(axs[0],[.907,.919,.916,.942],'#C0392B','AP test（膠囊）',dy=-8)
+ln(axs[0],[.959,.932,.953,.950],'#8E44AD','AP test_external',ls='--',m='s')
+ln(axs[0],[.788,.750,.826,.811],'#E07B24','R@t_P90 test（膠囊）',ls='-',m='D')
+ln(axs[0],[.680,.680,.711,.714],'#B9770E','R@t_P90 test_external',ls='--',m='^')
+axs[0].set_ylim(0.6,1.02);axs[0].set_title('(a) 出血（逐張影像）')
+ln(axs[1],[.689,.673,.695,.689],'#2F6DB5','AP val',dy=-8)
+ln(axs[1],[.701,.593,.682,.685],'#1B7F5B','AP test REAL-Colon',ls='--',m='s')
+ln(axs[1],[.336,.285,.425,.288],'#7A7A7A','AP test PolypGen',ls=':',m='^')
+axs[1].set_ylim(0.2,0.85);axs[1].set_title('(b) 息肉（逐張影像）')
+for ax in axs: ax.set_xticks(x,V,fontsize=8.5);ax.legend(fontsize=8,loc='upper center',bbox_to_anchor=(0.5,-0.2),ncol=2,frameon=False)
+axs[0].set_ylabel('INT8 部署')
+save('v3_versions_image_level.png')
