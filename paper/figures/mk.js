@@ -1,0 +1,267 @@
+const fs=require('fs');
+const {Document,Packer,Paragraph,TextRun,Table,TableRow,TableCell,WidthType,ShadingType,AlignmentType,ImageRun,HeadingLevel,BorderStyle,LevelFormat,PageBreak,Footer,PageNumber}=require('docx');
+const F={ascii:'Times New Roman',hAnsi:'Times New Roman',eastAsia:'標楷體',cs:'Times New Roman'};
+const W=9026;
+const t=(s,o={})=>new TextRun({text:s,font:F,...o});
+const P=(s,o={})=>new Paragraph({children:Array.isArray(s)?s:[t(s)],spacing:{after:120,line:360},alignment:AlignmentType.JUSTIFIED,...o});
+const B=(label,s)=>P([t(label,{bold:true}),t(s)]);
+const H1=s=>new Paragraph({heading:HeadingLevel.HEADING_1,children:[t(s)]});
+const H2=s=>new Paragraph({heading:HeadingLevel.HEADING_2,children:[t(s)]});
+const CAP=s=>new Paragraph({children:[t(s,{bold:true,size:20})],alignment:AlignmentType.CENTER,spacing:{before:60,after:180},keepNext:false});
+const TCAP=s=>new Paragraph({children:[t(s,{bold:true,size:20})],alignment:AlignmentType.CENTER,spacing:{before:180,after:60},keepNext:true});
+const NOTE=s=>new Paragraph({children:[t(s,{size:18,color:'444444'})],spacing:{after:60,line:280}});
+const bul=s=>new Paragraph({numbering:{reference:'b',level:0},children:Array.isArray(s)?s:[t(s)],spacing:{after:60,line:340}});
+function IMG(f,wpx){const {w,h}=JSON.parse(fs.readFileSync('fig/sizes.json'))[f];const hh=Math.round(wpx*h/w);
+ return new Paragraph({alignment:AlignmentType.CENTER,keepNext:true,spacing:{before:120},children:[new ImageRun({type:f.endsWith('.png')?'png':'jpg',data:fs.readFileSync('fig/'+f),transformation:{width:wpx,height:hh}})]});}
+const bd={style:BorderStyle.SINGLE,size:4,color:'999999'};
+function TBL(head,rows,widths,opt={}){
+ const sum=widths.reduce((a,b)=>a+b,0);widths=widths.map(x=>Math.floor(x*W/sum));widths[widths.length-1]+=W-widths.reduce((a,b)=>a+b,0);
+ const cell=(s,i,hd,bold)=>new TableCell({width:{size:widths[i],type:WidthType.DXA},borders:{top:bd,bottom:bd,left:bd,right:bd},
+   shading:hd?{type:ShadingType.CLEAR,fill:'DCE6F2',color:'auto'}:undefined,margins:{top:40,bottom:40,left:80,right:80},
+   children:[new Paragraph({alignment:i<(opt.left??1)?AlignmentType.LEFT:AlignmentType.CENTER,children:[t(String(s),{size:18,bold:hd||bold})]})]});
+ return new Table({width:{size:W,type:WidthType.DXA},columnWidths:widths,rows:[new TableRow({tableHeader:true,children:head.map((h,i)=>cell(h,i,true))}),
+   ...rows.map(r=>new TableRow({cantSplit:true,children:r.map((c,i)=>{const b=typeof c==='object'&&c!==null;return cell(b?c.v:c,i,false,b&&c.b)})}))]});}
+const bold=v=>({v,b:true});
+const E=[];
+// title
+E.push(new Paragraph({heading:HeadingLevel.TITLE,children:[t('實驗結果：出血與息肉偵測（主模型 v9b）')]}));
+E.push(P([t('模型：',{bold:true}),t('YOLO26n（SiLU→ReLU），輸入 800×800；量化流程為 Brevitas W8A8 QAT（qat_then_fold：QAT 時保留 BN → BN 折疊 → 部署圖微調 5 epochs）。主模型為 v9b：FP32 權重沿用 v8，QAT 學習率由 1e-5 降為 1e-6 並保留 mosaic（選擇理由見 3.6 節）。本文「INT8 部署」皆指 v9b 的 INT8 部署模型，v8 的 INT8 結果只在 3.5、3.6 節作為比較。')]));
+E.push(P([t('資料：',{bold:true}),t('v4b 合併資料集（膠囊出血：Kvasir-Capsule、SEE-AI、WCEBleedGen；大腸鏡息肉：PolypGen、REAL-Colon）加上 Kvasir-SEG 與 CVC-ClinicDB（85% train／15% test，val 不變）。驗證集 4,977 張（出血框 500、息肉框 1,457），內部測試集 2,200 張（出血框 128、息肉框 767；不含 Kvasir-Capsule 測試子集，原因見附錄 A），外部測試集 WCEBleedGen 官方 Test 1＋Test 2 共 549 張（出血框 376）。資料集結構與採用比例詳見第一章。')]));
+E.push(P([t('指標說明：',{bold:true}),t('Precision／Recall 為 Ultralytics 在「各類別平均 F1 最大」的信心門檻下的值；分類別 F1 = 2PR/(P+R)，由同一門檻下的分類別 P、R 計算。「—」代表該集合沒有這一類的真值，不是 0。')]));
+// 1
+// ===== 一、資料集 =====
+E.push(H1('一、資料集結構與採用比例'));
+E.push(H2('1.1 資料來源與用途'));
+E.push(P('本研究合併七個公開資料集，訓練單一模型同時偵測兩類病灶：膠囊內視鏡（WCE）影像的出血（類別 0，bleeding）與大腸鏡影像的息肉（類別 1，polyp）。每個來源只提供其中一類標註；另以 WCEBleedGen 官方測試集作為不參與訓練與選模的外部測試集。表 1 整理各來源的影像類型、採用規則與切分方式。'));
+E.push(TCAP('表 1　資料來源、類別與採用方式'));
+E.push(TBL(['來源','影像類型','類別','採用方式','切分依據'],[
+ ['Kvasir-Capsule','膠囊內視鏡','出血','出血標註影格＋陰性影格','依影片（episode）'],
+ ['WCEBleedGen（training set）','膠囊內視鏡','出血','官方訓練集出血與非出血影像全收；只放 train／val','依影像'],
+ ['SEE-AI','膠囊內視鏡','出血','出血影像 787 張扣除重複與含類息肉病灶後 777 張全收；正常影像 1:1 抽樣 777 張；只有其他病灶的 11,519 張不採用','推定分組 74 組（檔名順序＋pHash）'],
+ ['REAL-Colon','大腸鏡','息肉','含息肉影格與無息肉影格抽樣','依影片'],
+ ['PolypGen','大腸鏡','息肉','單張與序列影像','依序列'],
+ ['Kvasir-SEG','大腸鏡','息肉','1,000 張全收，分割遮罩轉為框','依影像，85% train／15% test'],
+ ['CVC-ClinicDB','大腸鏡','息肉','612 張全收，分割遮罩轉為框','依畫面變化切成 25 段，以段為單位 85%／15%'],
+ ['WCEBleedGen 官方 Test 1／Test 2','膠囊內視鏡','出血','只作外部測試（test_external）','—'],
+],[2.1,1.1,0.7,3.6,2.2],{left:5}));
+E.push(NOTE('註：同一影片、序列或分組的影像只會出現在同一個切分中，避免相鄰影格同時出現在訓練與測試造成資訊洩漏。SEE-AI 沒有病人或影片編號，分組為依檔名順序與影像相似度推定，不保證病人獨立。'));
+
+E.push(H2('1.2 切分與各來源數量'));
+E.push(P('資料集共 18,723 張影像：train 10,961 張、val 4,977 張、內部 test 2,236 張（主文結果排除 Kvasir-Capsule 的 36 張後為 2,200 張，見附錄 A），外部 test 549 張。大腸鏡影像占 train 的 79.2%，膠囊影像占 20.8%（表 2、圖 1）。Kvasir-SEG 與 CVC-ClinicDB 為 v8 新增來源，不進 val，因此 val 與先前版本完全相同，可直接比較。'));
+E.push(TCAP('表 2　各來源的影像數與切分比例'));
+E.push(TBL(['來源','train','val','test','外部 test','合計','train : val : test（%）','陽性影像 train／val／test','框數 train／val／test'],[
+ ['REAL-Colon（息肉）','5,792','3,681','1,002','—','10,475','55 : 35 : 10','5,213／1,227／334','5,811／1,227／334'],
+ ['PolypGen（息肉）','1,552','619','684','—','2,855','54 : 22 : 24','1,397／170／143','1,459／230／143'],
+ ['Kvasir-SEG（息肉）','850','—','150','—','1,000','85 : 0 : 15','850／—／150','899／—／166'],
+ ['CVC-ClinicDB（息肉）','488','—','124','—','612','80 : 0 : 20','488／—／124','522／—／124'],
+ ['WCEBleedGen（出血）','1,212','369','—','—','1,581','77 : 23 : 0','1,091／194／—','2,087／336／—'],
+ ['SEE-AI（出血）','596','242','240','—','1,078','55 : 22 : 22','536／121／120','574／142／128'],
+ ['Kvasir-Capsule（出血）','471','66','36','—','573','82 : 12 : 6','424／22／12','424／22／12'],
+ ['WCEBleedGen 官方 Test 1','—','—','—','42','42','—','42','54'],
+ ['WCEBleedGen 官方 Test 2','—','—','—','507','507','—','283','322'],
+ [bold('合計'),bold('10,961'),bold('4,977'),bold('2,236'),bold('549'),bold('18,723'),'','',bold('11,776／1,957／907')],
+],[1.9,0.75,0.65,0.65,0.7,0.8,1.15,1.75,1.75],{left:1}));
+E.push(NOTE('註：數字由 v8 資料集的 manifest.csv 逐張統計（dataset_stats.py），train 已套用 1.3 節的陰性保留比例。CVC-ClinicDB 以段為單位切分，所以 test 實際占 20%。test_external 的框數只有出血框（Test 1：54、Test 2：322）。Kvasir-Capsule 的 36 張 test 在主文結果中排除（附錄 A）。'));
+E.push(IMG('d1_source_split.png',600));E.push(CAP('圖 1　各來源的影像數與切分（虛線上方為大腸鏡息肉，下方為膠囊出血）'));
+
+E.push(H2('1.3 陰性影像採用比例與類別組成'));
+E.push(P('原始合併資料（v3）的 train 有 20,050 張，其中 11,389 張（56.8%）沒有任何病灶。v4b 起，train 在每個來源內只保留約 10% 的陰性影像（陰性張數 = 陽性張數 × 1/9，並分散到不同分組抽樣），train 陰性由 11,389 張降為 962 張；val 與 test 則保留全部陰性影像，讓驗證與測試能反映誤報。因此 train 的陰性比例只有 8.8%，而 val 與內部 test 分別為 65.2% 與 60.4%（表 3、圖 3）。'));
+E.push(P('類別上，train 以息肉為主（陽性影像 7,948 張，占 72.5%），出血陽性 2,051 張（18.7%）（圖 2）。train 共有出血框 3,085 個（WCEBleedGen 2,087、SEE-AI 574、Kvasir-Capsule 424）與息肉框 8,691 個（REAL-Colon 5,811、PolypGen 1,459、Kvasir-SEG 899、CVC-ClinicDB 522）。每個來源的 train 陰性比例都是 10.0%（SEE-AI 10.1%），與抽樣規則一致。'));
+E.push(IMG('d2_train_comp.png',620));E.push(CAP('圖 2　訓練集組成：(a) 依來源，(b) 依類別'));
+E.push(TCAP('表 3　各切分的類別組成'));
+E.push(TBL(['切分','影像','出血陽性','息肉陽性','陰性','陰性比例','出血框','息肉框'],[
+ ['train','10,961','2,051','7,948','962','8.8%','3,085','8,691'],
+ ['val','4,977','337','1,397','3,243','65.2%','500','1,457'],
+ ['test（內部，含 Kvasir-Capsule）','2,236','132','751','1,353','60.5%','140','767'],
+ [bold('test（內部，主文使用）'),bold('2,200'),bold('120'),bold('751'),bold('1,329'),bold('60.4%'),bold('128'),bold('767')],
+ ['test_external','549','325','0','224','40.8%','376','0'],
+],[2.6,0.9,0.9,0.9,0.8,0.9,0.8,0.8]));
+E.push(NOTE('註：陰性指沒有任何出血或息肉框的影像。數字由 manifest.csv 逐張統計（dataset_stats.py）。'));
+E.push(IMG('d3_split_class.png',580));E.push(CAP('圖 3　各切分的類別組成比例（括號內為影像數）'));
+E.push(H1('二、訓練結果'));
+E.push(H2('2.1 訓練過程'));
+E.push(IMG('x_results.png',600));E.push(CAP('圖 4　FP32 ReLU 模型訓練曲線（Ultralytics results.png）。上排為訓練損失與驗證集 Precision／Recall，下排為驗證損失與 mAP50、mAP50-95；共 118 epochs，最佳 epoch 78'));
+E.push(P('FP32 ReLU 模型從 COCO 預訓練權重開始訓練，上限 200 epochs，在第 118 epoch 因驗證集 fitness 連續 40 個 epoch 未再進步而提前停止，取第 78 epoch 為最佳權重（val mAP50 0.513、mAP50-95 0.307）。'));
+E.push(bul([t('訓練損失：',{bold:true}),t('box、cls、l1 三項訓練損失在整個訓練過程中持續平滑下降，沒有出現發散或震盪，代表學習率與資料擴增設定穩定。')]));
+E.push(bul([t('驗證損失：',{bold:true}),t('val box loss 與 val l1 loss 在前 30 個 epoch 快速下降，約在 epoch 35–80 之間降到最低（box loss 約 0.88–0.90），之後回升到約 0.94；val cls loss 則持續下降到約 3.0 並趨於平穩。訓練損失持續下降而驗證定位損失回升，是框定位開始輕微過擬合的跡象。最後約 10 個 epoch 關閉 mosaic 擴增，驗證損失略為回落。')]));
+E.push(bul([t('驗證指標：',{bold:true}),t('mAP50 與 mAP50-95 約在 epoch 70–80 達到最高後持平，與驗證定位損失的最低點一致；early stopping 選出的 epoch 78 正好落在過擬合開始之前。Precision 在後段仍緩慢上升（0.65→0.70），Recall 則在約 0.45 持平，代表後段訓練主要讓模型更保守，而沒有找回更多病灶。')]));
+E.push(H2('2.2 量化流程各階段'));
+E.push(TCAP('表 4　訓練與量化各階段在驗證集上的表現（v9b）'));
+E.push(TBL(['階段','訓練 epochs','Precision','Recall','mAP50','mAP50-95'],[
+ ['FP32 ReLU（最佳 epoch 78）','118','0.669','0.461','0.513','0.307'],
+ ['INT8 校正後、QAT 前（PTQ）','—','0.656','0.447','0.494','0.297'],
+ ['INT8 QAT（BN 未折疊）','19','0.667','0.452','0.504','0.302'],
+ ['BN 折疊後、未微調','—','0.633','0.450','0.480','0.287'],
+ [bold('INT8 部署（BN 折疊＋微調）'),'5','0.695','0.439',bold('0.494'),bold('0.298')]],[34,13,13,13,13,14]));
+E.push(IMG('f2_quant_stages.png',520));E.push(CAP('圖 5　量化流程各階段的驗證集 mAP50 與 mAP50-95'));
+E.push(P('從 FP32 到 INT8 部署模型，驗證集 mAP50 下降 0.019（0.513→0.494），mAP50-95 下降 0.009（0.307→0.298）。QAT（學習率 1e-6，30 epochs、patience 10，第 19 epoch 停止）把 PTQ 校正後的 mAP50 0.494 拉回到 0.504；BN 折疊後降到 0.480，經部署圖微調 5 epochs 後回到 0.494。v8（QAT 學習率 1e-5）的部署 mAP50 為 0.498，兩者的比較見 3.6 節。'));
+E.push(H2('2.3 驗證集分類別結果'));
+const ROWS={val:[['FP32（ReLU）','All','0.667','0.462','0.546','0.513','0.308'],['','出血','0.686','0.534','0.600','0.582','0.315'],['','息肉','0.649','0.390','0.487','0.444','0.300'],['INT8 部署','All','0.695','0.439','0.538','0.494','0.298'],['','出血','0.690','0.520','0.593','0.572','0.310'],['','息肉','0.700','0.359','0.475','0.417','0.286']],
+ test:[['FP32（ReLU）','All','0.793','0.573','0.666','0.650','0.446'],['','出血','0.777','0.602','0.678','0.705','0.459'],['','息肉','0.809','0.545','0.651','0.595','0.434'],['INT8 部署','All','0.839','0.558','0.670','0.648','0.440'],['','出血','0.809','0.596','0.687','0.715','0.455'],['','息肉','0.870','0.519','0.650','0.582','0.424']]};
+const HD=['模型','類別','Precision','Recall','F1','mAP50','mAP50-95'],WD=[22,12,13,13,13,13,14];
+E.push(TCAP('表 5　驗證集分類別框級結果'));E.push(TBL(HD,ROWS.val,WD,{left:2}));
+E.push(IMG('f3_val_per_class.png',620));E.push(CAP('圖 6　驗證集分類別框級結果（FP32 vs. INT8 部署）'));
+E.push(P('分類別來看，出血的量化損失較小（mAP50 0.582→0.572，mAP50-95 0.315→0.310）；主要的下降來自息肉（mAP50 0.444→0.417，Recall 0.390→0.359）。INT8 模型的息肉 Precision 反而上升（0.649→0.700），表示量化後息肉的信心分數整體偏低，在相同門檻下較保守。'));
+E.push(H2('2.4 訓練集分類別結果與泛化差距'));
+E.push(TCAP('表 5b　訓練集（train split）分類別框級結果'));
+E.push(TBL(HD,[['FP32（ReLU）','All','0.855','0.786','0.819','0.844','0.599'],['','出血','0.754','0.629','0.686','0.715','0.436'],['','息肉','0.955','0.943','0.949','0.973','0.762'],['INT8 部署','All','0.855','0.789','0.821','0.845','0.594'],['','出血','0.747','0.642','0.690','0.718','0.433'],['','息肉','0.963','0.936','0.949','0.971','0.755']],WD,{left:2}));
+E.push(NOTE('註：訓練集以與驗證集相同的方式評估（imgsz 800、不做資料擴增）。'));
+E.push(IMG('f3b_train_val_test.png',620));E.push(CAP('圖 6b　train／val／test 分類別框級 mAP50 對照'));
+E.push(P('訓練集整體 mAP50 為 0.844、mAP50-95 為 0.599，明顯高於驗證集（0.513、0.308），兩類的落差程度則不同。息肉在訓練集幾乎完全擬合（mAP50 0.973、Recall 0.943），驗證集只有 0.444，差距超過 0.5，是過擬合最明顯的部分。原因有三：(1) 驗證集的息肉只來自 PolypGen 與 REAL-Colon，不含 Kvasir-SEG／CVC-ClinicDB，而訓練集中後兩者多為近距離、容易辨識的大息肉，拉高了訓練集分數；(2) REAL-Colon 是連續影片影格，相鄰影格外觀非常接近，模型容易記住特定影片的外觀，但無法推廣到未見過的影片；(3) REAL-Colon 與 PolypGen 有大量小息肉（PolypGen 測試序列的息肉面積中位數只有 3.5%，訓練集為 7.6%），而小息肉正是模型的弱點（圖 10）。'));
+E.push(P('出血的訓練集與驗證集差距較小（mAP50 0.715 vs. 0.582），但訓練集本身也只有 0.715、Recall 0.629，代表模型連訓練資料的出血框都無法完全擬合。對照逐張影像判讀時出血 AP 高達 0.94–0.95（表 9），模型判斷「影像有沒有出血」並不困難，困難在於框的位置與範圍：出血多為邊界模糊、形狀不規則的區域，不同資料集的框標註粒度也不一致（有的框整片、有的分成多塊），在 IoU 0.5 的框級評估下容易被判為錯誤。因此出血的框級 mAP 主要受標註定義與定位的不確定性限制，而不是辨識能力不足。'));
+E.push(P('INT8 部署模型在訓練集上與 FP32 幾乎相同（各類 mAP50 差異 ≤ 0.003，mAP50-95 差異 ≤ 0.007），表示量化造成的損失主要出現在泛化到新資料時（驗證集息肉 mAP50 0.444→0.417），而不是模型容量不足以擬合訓練資料。'));
+// 2
+E.push(H1('三、測試結果'));
+E.push(H2('3.1 內部測試集'));
+E.push(TCAP('表 6　內部測試集分類別框級結果（2,200 張，不含 Kvasir-Capsule 測試子集）'));E.push(TBL(HD,ROWS.test,WD,{left:2}));
+E.push(IMG('f4_test_per_class.png',620));E.push(CAP('圖 7　內部測試集分類別框級結果（FP32 vs. INT8 部署）'));
+E.push(P('在內部測試集上，INT8 部署模型整體 F1 為 0.670、mAP50 為 0.648，與 FP32（0.666、0.650）相當；出血 mAP50 甚至略高於 FP32（0.705→0.715），息肉由 0.595 降至 0.582。INT8 模型的 Precision 較高（0.793→0.839）、Recall 略低（0.573→0.558），屬於門檻位置的差異，F1 兩者相近。'));
+E.push(H2('3.2 外部測試集'));
+E.push(TCAP('表 7　外部測試集（WCEBleedGen，只有出血一類）框級結果'));
+E.push(TBL(['模型','類別','Precision','Recall','F1','mAP50','mAP50-95'],[['FP32（ReLU）','All／出血','0.881','0.549','0.677','0.641','0.452'],['INT8 部署','All／出血','0.852','0.561','0.677','0.639','0.463']],WD,{left:2}));
+E.push(P('在未參與訓練的外部測試集上，INT8 模型出血 mAP50 為 0.639、mAP50-95 0.463，與 FP32（0.641、0.452）一致；INT8 的 Recall 略高（0.549→0.561）、Precision 略低（0.881→0.852），F1 相同（0.677），顯示量化並未損害跨資料集的出血偵測能力。'));
+E.push(H2('3.3 依資料來源細分'));
+E.push(IMG('f5_per_source.png',560));E.push(CAP('圖 8　測試集依資料來源的框級 mAP50（虛線上方為出血，下方為息肉）'));
+E.push(TCAP('表 8　測試集依資料來源細分（框級，每個來源只含一個類別）'));
+const src=[['SEE-AI','出血','240／128','0.750 / 0.697','0.633 / 0.682','0.686 / 0.689','0.705 / 0.714','0.459 / 0.454'],
+['WCEBleedGen T1（外部）','出血','42／54','0.671 / 0.754','0.333 / 0.333','0.445 / 0.462','0.341 / 0.378','0.141 / 0.162'],
+['WCEBleedGen T2（外部）','出血','507／322','0.887 / 0.884','0.606 / 0.602','0.720 / 0.717','0.688 / 0.683','0.500 / 0.510'],
+['REAL-Colon','息肉','1,002／334','0.759 / 0.814','0.437 / 0.407','0.555 / 0.543','0.484 / 0.467','0.333 / 0.320'],
+['PolypGen ‡','息肉','684／143','0.118 / 0.250','0.098 / 0.063','0.107 / 0.101','0.073 / 0.067','0.050 / 0.050'],
+['Kvasir-SEG ※','息肉','150／166','0.965 / 0.939','0.843 / 0.838','0.900 / 0.886','0.928 / 0.919','0.722 / 0.712'],
+['CVC-ClinicDB ※','息肉','124／124','0.959 / 0.959','0.948 / 0.935','0.954 / 0.947','0.982 / 0.977','0.754 / 0.745']];
+E.push(TBL(['來源','類別','影像／框','P','R','F1','mAP50','mAP50-95'],src,[19,7,12,12,12,12,12,12],{left:1}));
+E.push(NOTE('註：每格為「FP32 / INT8 部署」。※ Kvasir-SEG、CVC-ClinicDB 為與訓練集同一資料集切出的 held-out（CVC 依影格相似度切成 25 段，同段不跨 train／test），影像多為近距離大息肉，只能當參考，不能視為外部測試；表 6 的息肉數字有一部分來自這兩個來源。Kvasir-Capsule 測試子集不列入主要結果，見附錄 A。‡ PolypGen test 只含 2 段陽性序列（143 張），息肉明顯比 train 小（面積中位數 3.5% vs. 7.6%）。'));
+E.push(H2('3.4 逐張影像判讀'));
+E.push(P('逐張影像判讀較接近臨床篩檢用法：一張影像只要該類最高信心 ≥ 門檻即判為陽性。t_P90 為驗證集上 Precision ≥ 0.9 時 Recall 最高的門檻（INT8：出血 0.284、息肉 0.578），t_F1 為驗證集上 F1 最大的門檻。'));
+E.push(TCAP('表 9　INT8 部署模型逐張影像判讀結果（門檻由驗證集決定）'));
+E.push(TBL(['類別','測試集','影像／陽性','AP','AUROC','P@t_P90','R@t_P90','F1@t_F1'],[
+ ['出血','test（膠囊）','240／120','0.955','0.960','0.906','0.883','0.890'],['出血','test_external','549／325','0.951','0.920','0.932','0.763','0.869'],
+ ['息肉','test（大腸鏡全部）','1,960／751','0.801','0.805','0.947','0.502','0.661'],['息肉','REAL-Colon','1,002／334','0.700','0.742','0.871','0.383','0.573'],['息肉','PolypGen','684／143','0.287','0.628','0.750','0.042','0.153']],[8,20,15,10,10,12,12,12],{left:2}));
+E.push(IMG('f6_image_level.png',560));E.push(CAP('圖 9　INT8 部署模型逐張影像判讀的 AP、Precision 與 Recall'));
+E.push(P('INT8 模型在膠囊出血內部測試集的影像層級 AP 為 0.955，在高精確度門檻下 Precision 0.906、Recall 0.883（FP32 為 AP 0.955、Recall 0.925）；外部測試集 AP 0.951、Precision 0.932、Recall 0.763（FP32 對應為 AP 0.951、Recall 0.782）。息肉的表現與資料來源高度相關：REAL-Colon AP 0.700，PolypGen 僅 0.287。'));
+E.push(IMG('f8_polyp_size.png',480));E.push(CAP('圖 10　息肉召回率與息肉大小的關係（v8 INT8 部署模型，test；v9b 的息肉逐張影像結果與 v8 相近，見表 12）'));
+E.push(P('依息肉大小分析，REAL-Colon 的召回率隨息肉變大而上升（面積 <0.5% 時 R@t_F1 約 0.20，3–10% 時約 0.69），顯示小物件是主要瓶頸；PolypGen 測試序列則在各尺寸都偏低，推測除了小物件之外，也受到醫學中心與成像條件差異的影響。'));
+E.push(H2('3.5 各版本演進與比較'));
+E.push(P('本研究共進行九個版本的實驗（v1–v9）。各版本只改變一到兩個因素，以釐清每項改動的效果。所有版本皆使用 YOLO26n（ReLU）與相同的 W8A8 QAT 流程（qat_then_fold）。val、test、test_external 的影像與切分從 v3 起固定（v8 只在 train／test 加入新資料集，val 不變），因此 v3 之後的 val、test_external 與各來源子集可以直接比較。表 10 與圖 11–13 由各版本的評估檔整理而成（compare_versions.py）。'));
+E.push(TCAP('表 10　各版本的改動與結果（INT8 部署，框級 mAP50）'));
+E.push(TBL(['版本','相對前一版的改動','imgsz','val','test','test_ext','結論'],[
+ ['v1','合併膠囊出血（Kvasir-Capsule、WCEBleedGen）與大腸鏡息肉（PolypGen、REAL-Colon）；mosaic 關閉','640','—','—','—','基準（無評估檔）'],
+ ['v2','開啟 mosaic、訓練延長到 200 epochs','640','0.469†','0.177†','0.158','外部出血極差'],
+ ['v3','加入 SEE-AI 出血資料','640','0.489','0.509','0.623','外部出血大幅提升'],
+ ['v4a','train 移除全部陰性影像（20,050→8,661 張）','640','0.465','0.438','0.643','val／test 下降，不採用'],
+ [bold('v4b'),'train 每個來源只保留約 10% 陰性（9,623 張）','640','0.486','0.476',bold('0.660'),'外部出血最佳'],
+ ['v5','v4b 再移除品質較差的 train 影像','640','0.474','0.450','0.616','全面下降，不採用'],
+ ['v6','v4b 影像加離線色彩正規化（Lab）＋CLAHE，HSV 擾動加大','640','0.453','0.435','0.600','全面下降，不採用'],
+ [bold('v7'),'回到 v4b 原始影像；輸入放大到 800，加上下翻轉','800',bold('0.504'),'0.481','0.630','val 最佳'],
+ [bold('v8'),'v7 設定＋Kvasir-SEG、CVC-ClinicDB（85% train／15% test）','800','0.498','0.602*','0.642','可比較子集與 v7 相近'],
+ ['v9','沿用 v8 的 FP32；QAT lr 1e-5→1e-6、QAT 關閉 mosaic、fold 後保留較佳權重','800','0.475','0.611*','0.636','關閉 mosaic 使量化損失變大'],
+ [bold('v9b'),'沿用 v8 的 FP32；QAT lr 1e-5→1e-6，保留 mosaic','800','0.494','0.612*','0.639','本文主模型（見 3.6）']],[6,40,7,9,9,10,19],{left:2}));
+E.push(NOTE('註：v1 的 run 沒有評估檔，只列改動。† v1／v2 使用舊切分（val 4,735 張、test 1,722 張，不含 SEE-AI），不能和 v3 之後直接比較；test_external 各版本相同（549 張）。* v8、v9、v9b 的 test 含新加入資料集的 held-out（Kvasir-SEG、CVC-ClinicDB），整體 test 不能和其他版本直接比較。為了讓各版本一致，本表與圖 11–13 的 test 仍包含 Kvasir-Capsule 測試子集（排除後 v8 為 0.640、v9b 為 0.648，見表 6）。'));
+E.push(IMG('vv_overall.png',600));E.push(CAP('圖 11　各版本框級結果：(a) INT8 部署整體 mAP50，(b) 驗證集 FP32 與 INT8 部署的 mAP50 及量化損失'));
+E.push(P('外部測試集變化最大的是 v2→v3：加入 SEE-AI 後，外部出血 mAP50 由 0.158 升到 0.623，顯示 Kvasir-Capsule 與 WCEBleedGen 不足以讓模型泛化到不同醫學中心的膠囊影像。v4a 把 train 陰性全部移除後 val／test 下降（0.489→0.465、0.509→0.438），v4b 保留約 10% 陰性則取得各版本中最高的外部出血 mAP50（0.660）。v5 的資料清理與 v6 的色彩前處理都讓 val、test、外部測試同時下降，因此皆不採用。'));
+E.push(IMG('vv_per_class.png',600));E.push(CAP('圖 12　各版本分類別框級 AP50（INT8 部署）：(a) 出血，(b) 息肉。test SEE-AI 自 v3 起才有'));
+E.push(P('v7 把輸入放大到 800 並加入上下翻轉後，驗證集 mAP50 達到各版本最高（0.504），出血 AP50 由 0.574 升到 0.587，膠囊測試集在高精確度門檻下的逐張影像 Recall 由 0.788 升到 0.826（圖 13）。v8 加入 Kvasir-SEG 與 CVC-ClinicDB 後，整體 test 由 0.481 升到 0.602，但上升主要來自這兩個資料集的 held-out；在各版本相同的子集上，v8 與 v7 相近（REAL-Colon 0.427→0.453、PolypGen 0.101→0.066、SEE-AI 0.713→0.704、外部出血 0.630→0.642）。'));
+E.push(P('v9 與 v9b 沿用 v8 的 FP32 權重，只調整 QAT 設定：v9 降低學習率並關閉 mosaic，INT8 部署的 val mAP50 降到 0.475，量化損失擴大到 −0.038；v9b 只降低學習率、保留 mosaic，val 回到 0.494，與 v8 相近（詳見 3.6 節）。各版本的量化損失多在 −0.006 至 −0.024 之間（圖 11b），以 v7 最小。'));
+E.push(P('息肉方面，驗證集 AP50 在各版本間都落在 0.37–0.43，PolypGen 測試子集始終低於 0.11，息肉跨醫學中心的泛化在各版本間都沒有實質改善，仍是本研究的主要限制。整體而言，v7 與 v8 在出血上表現最好且彼此相當；v9b 沿用 v8 的 FP32，只改 QAT 設定，作為本文的主模型。'));
+E.push(IMG('v3_versions_image_level.png',620));E.push(CAP('圖 13　各版本逐張影像判讀（INT8 部署；只有 v4b、v6、v7、v8 有逐張影像評估）：(a) 出血 AP 與 Recall@t_P90，(b) 息肉 AP'));
+E.push(H2('3.6 QAT 設定消融（v8／v9／v9b）'));
+E.push(P('v8 的 INT8 部署模型與 FP32 在驗證集相差 0.015 mAP50。為了確認這個量化損失能否靠調整 QAT 補回，v9 與 v9b 都沿用 v8 的 FP32 權重（val mAP50 0.513），只改 QAT 與 BN 折疊後微調的設定，校正後的起點相同（0.494）。v9 同時把 QAT 學習率降為 1/10 並關閉 mosaic；v9b 只降學習率、保留 mosaic，用來分開兩個因素的影響（表 11、圖 14）。'));
+E.push(TCAP('表 11　QAT 設定與各量化階段的驗證集 mAP50'));
+E.push(TBL(['版本','QAT lr','QAT mosaic','折疊後微調','校正後','QAT 後','BN 折疊','部署','量化損失'],[
+ ['v8','1e-5','開','lr 1e-6，5 epochs','0.494',bold('0.507'),bold('0.501'),bold('0.498'),bold('−0.015')],
+ ['v9','1e-6','關','lr 1e-7，3 epochs，保留較佳','0.494','0.482','0.473','0.475','−0.038'],
+ ['v9b','1e-6','開','lr 1e-6，5 epochs，保留較佳','0.494','0.504','0.480','0.494','−0.019'],
+],[0.7,0.7,0.9,2.2,0.8,0.8,0.8,0.8,0.9],{left:1}));
+E.push(NOTE('註：三個版本的 FP32 權重相同（v8，val mAP50 0.513）；量化損失 = 部署 − FP32。「QAT 後」為 BN 未折疊時的驗證集結果；best.pt 依 val fitness（0.1×mAP50 + 0.9×mAP50-95）挑選。'));
+E.push(IMG('vq_qat_ablation.png',620));E.push(CAP('圖 14　QAT 消融：(a) QAT 過程的驗證集 mAP50（BN 未折疊），(b) 各量化階段的驗證集 mAP50（虛線為 FP32）'));
+E.push(P('關閉 mosaic 是 v9 變差的主因。v9 在 QAT 第一個 epoch 就由 0.494 掉到 0.475，整個 QAT 期間都在 0.47–0.48，最後部署 0.475；只差在保留 mosaic 的 v9b 則穩定在 0.499–0.510，與 v8 相當。推測原因是 QAT 時 BN 尚未折疊，訓練影像的分布改變會直接改變 BN 的統計量，FP32 是在 mosaic 影像上訓練的，QAT 換成非 mosaic 影像反而讓 BN 統計量偏離。學習率本身的影響較小：v9b（1e-6）的 QAT 曲線比 v8（1e-5）平穩，但 BN 折疊時掉得較多（0.504→0.480），經過折疊後微調才回到 0.494，最終與 v8（0.498）相近。'));
+E.push(TCAP('表 12　v8 與 v9b 的 INT8 部署模型比較'));
+E.push(TBL(['指標','評估集','v8','v9b'],[
+ ['框級 mAP50','val','0.498','0.494'],
+ ['','test（含 Kvasir-Capsule）','0.602','0.612'],
+ ['','test（排除 Kvasir-Capsule）','0.640',bold('0.648')],
+ ['','test_external','0.642','0.639'],
+ ['','test SEE-AI（出血 AP50）','0.704','0.714'],
+ ['','test REAL-Colon（息肉 AP50）','0.453','0.467'],
+ ['','test PolypGen（息肉 AP50）','0.066','0.067'],
+ ['逐張影像 出血 R@t_P90（P）','val（膠囊）','0.786（0.901）',bold('0.819（0.905）')],
+ ['','test（膠囊，含 Kvasir-Capsule）','0.811（0.922）',bold('0.848（0.896）')],
+ ['','test_external','0.714（0.935）',bold('0.763（0.932）')],
+ ['逐張影像 出血 AP','test（膠囊，含 Kvasir-Capsule）／test_external','0.942／0.950','0.937／0.951'],
+ ['逐張影像 息肉 AP','val／test','0.689／0.792','0.702／0.797'],
+],[2.4,2.6,1.6,1.6],{left:2}));
+E.push(NOTE('註：t_P90 為各模型在 val 上 Precision ≥ 0.9 時 Recall 最高的門檻，由各自的 val 決定後套用到測試集。表 12 的 test 膠囊子集包含 Kvasir-Capsule，以與各版本的評估一致；排除後 v9b 為 R@t_P90 0.883（P 0.906）、AP 0.955（表 9）。'));
+E.push(P('v9b 與 v8 的框級結果在 ±0.01 以內，差異不大；逐張影像判讀上，v9b 在相近的 Precision 下出血 Recall 較高（val 膠囊 0.786→0.819、test 膠囊 0.811→0.848、外部 0.714→0.763），息肉 AP 也略高（val 0.689→0.702）。由於 FP32 權重相同，這些差異只來自量化流程。綜合來看，QAT 的瓶頸不在學習率，而在訓練時的資料擴增是否與 FP32 一致；在本研究的設定下，降低學習率並保留 mosaic 的 v9b 作為最終的 INT8 部署模型，本文第二至四章的 INT8 結果皆為 v9b。'));
+// 3 XAI
+E.push(H1('四、可解釋性（XAI）結果'));
+E.push(H2('4.1 方法'));
+E.push(P('以 HiResCAM 為主要的熱力圖方法，並以 Grad-CAM 與 EigenCAM 作為對照。三種方法都對 YOLO26n 的 one-to-one 偵測分支計算，FP32 與 INT8 部署模型（v9b）使用同一批影像。每類從 test／test_external 中隨機選取 30 張被正確偵測（TP，conf ≥ 0.25）的影像（出血 test 抽到的 30 張中有 8 張屬於 Kvasir-Capsule 測試子集，依附錄 A 排除後為 22 張），並以三個指標量化熱力圖與真值框的對齊程度：'));
+E.push(bul([t('energy_in_gt：',{bold:true}),t('熱力圖總能量落在真值框內的比例。')]));
+E.push(bul([t('ratio：',{bold:true}),t('energy_in_gt ÷ 真值框佔影像面積的比例；大於 1 表示熱點比隨機分布更集中在病灶上（取中位數）。')]));
+E.push(bul([t('pointing game：',{bold:true}),t('熱力圖最大值落在真值框內（容許 15 px）的影像比例。EigenCAM 不區分類別，以影像上全部真值框計算。')]));
+E.push(H2('4.2 熱力圖定位'));
+E.push(IMG('x_bleed.jpg',600));E.push(CAP('圖 15　出血 TP 範例（SEE-AI）。上排 FP32、下排 INT8 部署（v9b）；由左至右為輸入（綠框為真值、紅框為預測）、Grad-CAM、HiResCAM、EigenCAM。Grad-CAM 與 EigenCAM 的熱點出現在黑框，HiResCAM 集中在出血處。'));
+E.push(TCAP('表 13　熱力圖定位指標（TP 影像；出血 test 22 張，其餘 30 張；格內為 FP32 / INT8 部署）'));
+E.push(TBL(['類別／測試集','方法','energy_in_gt','ratio（中位數）','pointing'],[
+ ['出血／test',bold('HiResCAM'),bold('0.945 / 0.911'),bold('1.87 / 1.56'),bold('0.955 / 0.909')],['','Grad-CAM','0.287 / 0.274','0.52 / 0.53','0.273 / 0.182'],['','EigenCAM','0.293 / 0.284','0.51 / 0.50','0.136 / 0.091'],
+ ['出血／test_external',bold('HiResCAM'),bold('0.877 / 0.879'),bold('2.26 / 2.76'),bold('0.933 / 0.933')],['','Grad-CAM','0.471 / 0.501','0.96 / 1.06','0.400 / 0.467'],['','EigenCAM','0.403 / 0.407','0.79 / 0.83','0.500 / 0.500'],
+ ['息肉／test',bold('HiResCAM'),bold('0.914 / 0.852'),bold('4.33 / 3.19'),bold('0.933 / 0.900')],['','Grad-CAM','0.274 / 0.213','1.18 / 1.01','0.267 / 0.133'],['','EigenCAM','0.145 / 0.144','0.61 / 0.63','0.067 / 0.067']],[22,16,21,20,21],{left:2}));
+E.push(IMG('f9_xai_localization.png',620));E.push(CAP('圖 16　三種 CAM 方法的 pointing game 與框內能量比例（長條為 FP32，◆ 為 INT8 部署）'));
+E.push(NOTE('註：息肉 TP 是從整個 test 隨機抽樣，其中包含 Kvasir-SEG／CVC-ClinicDB 的近距離大息肉，定位指標可能因此偏高。'));
+E.push(P('HiResCAM 與真值框的對齊程度在三種方法中最好。對膠囊出血，HiResCAM 在內部測試集有 95% 的能量落在真值框內、pointing 為 0.95；在外部測試集為 0.88 與 0.93。對大腸鏡息肉，FP32 模型的 HiResCAM 有 91% 能量落在框內，pointing 0.93，ratio 中位數 4.3。Grad-CAM 與 EigenCAM 的 pointing 在出血內部測試集只有 0.09–0.27，息肉只有 0.07–0.27。INT8 部署模型的 HiResCAM 在三組的 pointing 為 0.91、0.93、0.90，與 FP32 相近。'));
+E.push(H2('4.3 Grad-CAM 與 EigenCAM 的邊框假象'));
+E.push(IMG('f10_xai_out_fov.png',520));E.push(CAP('圖 17　熱力圖落在有效視野外（黑框、浮水印）的能量比例（只統計有黑框的影像）'));
+E.push(TCAP('表 14　熱力圖落在有效視野外的能量比例（平均；括號內為比例 > 0.3 的影像占比）'));
+E.push(TBL(['類別／測試集','方法','FP32','INT8 部署'],[
+ ['出血／test',bold('HiResCAM'),bold('0.014（0.0%）'),bold('0.012（0.0%）')],['','Grad-CAM','0.758（100%）','0.732（100%）'],['','EigenCAM','0.705（100%）','0.730（100%）'],
+ ['出血／test_external',bold('HiResCAM'),bold('0.004（0.0%）'),bold('0.004（0.0%）')],['','Grad-CAM','0.535（86.7%）','0.504（93.3%）'],['','EigenCAM','0.197（3.3%）','0.203（3.3%）'],
+ ['息肉／test',bold('HiResCAM'),bold('0.002（0.0%）'),bold('0.001（0.0%）')],['','Grad-CAM','0.605（86.2%）','0.600（75.9%）'],['','EigenCAM','0.360（55.2%）','0.366（55.2%）']],[26,20,27,27],{left:2}));
+E.push(P('膠囊與大腸鏡影像的有效視野外通常有黑框與浮水印。Grad-CAM 的熱力圖平均有 50–76% 能量落在視野外，76–100% 的影像超過 0.3；EigenCAM 在內部膠囊測試集的每一張影像都超過 0.3。相對地，HiResCAM 在所有組別落在視野外的能量都不超過 1.5%。Grad-CAM 以通道平均梯度作為權重，會把高激活但與分類無關的邊界區域（如黑框與零填補交界）一起放大；HiResCAM 逐元素相乘梯度與激活，較能反映模型實際使用的空間位置。為確認邊框熱點只是方法假象、而不是模型真的依賴邊框，我們另外進行遮罩邊框測試。'));
+E.push(H2('4.4 遮罩邊框測試'));
+E.push(P('遮罩方式有兩種：black 將視野外全部填黑（移除浮水印與 UI 文字，黑框保留）；mean 將視野外填入視野內平均色（黑框與浮水印都移除）。分數為該類別在影像上的最高信心，翻轉率為原本 ≥ 0.25、遮罩後掉到 0.25 以下的比例。'));
+E.push(IMG('x_mask.jpg',560));E.push(CAP('圖 18　遮罩範例（出血 TP）：原圖、mean 遮罩、black 遮罩。FP32 出血分數 0.87 → 0.56（mean）／0.87（black）'));
+E.push(IMG('f12_mask_test.png',620));E.push(CAP('圖 19　遮罩前後的平均最高信心分數（FP32）：(a) TP 影像，(b) FP 影像'));
+E.push(TCAP('表 15　遮罩邊框測試：TP 影像（INT8 為 v9b 部署模型）'));
+E.push(TBL(['類別／測試集','模型','遮罩','原圖→遮罩後分數','平均 Δ','翻轉率','框召回 原→遮罩'],[
+ ['出血／test（106 張）','FP32','black','0.695→0.693','−0.003','1.0%','0.796→0.761'],['','FP32','mean','0.695→0.261','−0.435','57.1%','0.796→0.381'],['','INT8','black','0.680→0.683','+0.003','1.0%','0.788→0.788'],['','INT8','mean','0.680→0.217','−0.464','59.6%','0.788→0.310'],
+ ['出血／test_external（246 張）','FP32','black','0.752→0.745','−0.007','1.3%','0.833→0.833'],['','FP32','mean','0.752→0.440','−0.313','35.1%','0.833→0.580'],['','INT8','black','0.719→0.712','−0.007','1.3%','0.830→0.830'],['','INT8','mean','0.719→0.390','−0.329','40.3%','0.830→0.534'],
+ ['息肉／test（447 張）','FP32','black','0.824→0.815','−0.009','1.3%','0.916→0.914'],['','FP32','mean','0.824→0.816','−0.008','2.2%','0.916→0.909'],['','INT8','black','0.550→0.549','−0.001','1.4%','0.881→0.881'],['','INT8','mean','0.550→0.548','−0.002','2.4%','0.881→0.892']],[24,9,9,17,11,11,19],{left:1}));
+E.push(TCAP('表 16　遮罩邊框測試：FP 影像（模型誤報）'));
+E.push(TBL(['類別／測試集','模型','遮罩','原圖→遮罩後分數','平均 Δ','翻轉率'],[
+ ['出血／test（12 張）','FP32','black','0.475→0.478','+0.003','0.0%'],['','FP32','mean','0.475→0.106','−0.369','81.8%'],['','INT8','mean','0.437→0.079','−0.357','80.0%'],
+ ['出血／test_external（21 張）','FP32','black','0.389→0.388','−0.001','5.6%'],['','FP32','mean','0.389→0.094','−0.295','88.9%'],['','INT8','mean','0.360→0.081','−0.279','88.2%'],
+ ['息肉／test（98 張）','FP32','black','0.471→0.431','−0.040','15.7%'],['','FP32','mean','0.471→0.379','−0.093','32.5%'],['','INT8','mean','0.176→0.144','−0.032','37.9%']],[28,11,11,22,14,14],{left:1}));
+E.push(P('只把浮水印與 UI 文字塗黑、保留黑框時（black），出血與息肉的 TP 分數變化都在 0.01 以內，翻轉率 ≤ 1.4%，框召回幾乎不變，表示模型沒有利用浮水印或文字資訊。息肉在連黑框一起換成平均色（mean）後分數仍幾乎不變（Δ 在 −0.008 以內，翻轉率 ≤ 2.4%），顯示息肉偵測不依賴邊框。'));
+E.push(P('出血在 mean 遮罩下 TP 分數平均下降 0.31–0.46，內部測試集框召回由 0.79–0.80 降到 0.31–0.38（外部測試集由 0.83 降到 0.53–0.58）；但同一遮罩下出血 FP 的分數也一起下降 0.28–0.37，翻轉率達 80–89%。若模型把黑框當成「有出血」的捷徑，遮罩應只影響有病灶的影像；TP 與 FP 同步下降，表示模型對出血的判斷依賴紅色病灶與周圍組織、黑框之間的色彩對比，把黑框換成平均色會改變整張影像的色彩分布（訓練時所有膠囊影像都有黑框），屬於輸入分布偏移，而非與標籤相關的捷徑。這與 HiResCAM 幾乎沒有能量落在視野外的觀察一致。'));
+E.push(H2('4.5 量化對熱力圖的影響'));
+E.push(IMG('f11_xai_pearson.png',520));E.push(CAP('圖 20　FP32 與 INT8 部署模型熱力圖的 Pearson r（長條為平均，橫線為最低值）'));
+E.push(TCAP('表 17　FP32 與 INT8 部署模型（v9b）熱力圖相似度（同一張影像的 Pearson r，平均／最低）'));
+E.push(TBL(['類別／測試集','HiResCAM','Grad-CAM','EigenCAM'],[['出血／test','0.850 / −0.005','0.899 / 0.097','0.982 / 0.767'],['出血／test_external','0.762 / −0.013','0.899 / 0.264','0.953 / 0.360'],['息肉／test','0.754 / −0.003','0.770 / −0.088','0.918 / 0.228']],[28,24,24,24],{left:1}));
+E.push(IMG('x_polyp.jpg',600));E.push(CAP('圖 21　息肉 TP 範例（REAL-Colon）。FP32（上排）的 HiResCAM 集中在息肉上；INT8（下排，v9b）雖然同樣偵測到息肉（0.82），但該類別的 CAM 幾乎為零（max = 0.00），是息肉 Pearson r 偏低的典型例子。'));
+E.push(P('FP32 與 INT8 部署模型的熱力圖整體相似：出血的 HiResCAM 平均 Pearson r 為 0.76–0.85，Grad-CAM 為 0.90，EigenCAM 為 0.95–0.98；INT8 的 HiResCAM 出血定位指標與 FP32 相近（內部 pointing 0.955→0.909、外部 0.933 兩者一致）。息肉的 HiResCAM 相似度較低（平均 r 0.75），而三組的 HiResCAM 最低 r 都接近 0。如圖 21 所示，部分影像在 INT8 模型上偵測仍然成立，但量化後的梯度訊號接近零，使熱力圖失去對比；息肉 INT8 的 energy_in_gt 由 0.91 降到 0.85、pointing 由 0.93 降到 0.90，與框級結果中息肉的量化損失較大（val mAP50 0.444→0.417）一致。與 v8 的 INT8 模型相比（息肉 energy_in_gt 0.80、pointing 0.83、平均 r 0.72），v9b 的息肉熱力圖較接近 FP32。'));
+E.push(H2('4.6 限制與未來工作'));
+E.push(P('遮罩測試顯示出血偵測對視野外區域的色彩敏感：當黑框被移除或換色時，召回率明顯下降。這在固定膠囊裝置的實際部署中影響有限，但若換用不同視野形狀或邊框顏色的裝置，可能造成效能下降。未來可在訓練時加入隨機邊框擴增（隨機改變視野外區域的顏色、形狀與大小），降低模型對邊框外觀的依賴。此外，XAI 定量分析每組只用 30 張 TP 影像，且息肉樣本可能偏向 Kvasir-SEG／CVC-ClinicDB 的大息肉，結論應視為定性佐證。'));
+E.push(H1('附錄 A　Kvasir-Capsule 測試子集'));
+E.push(P('Kvasir-Capsule 的測試子集共 36 張影像，其中 12 張陽性影像全部來自同一支影片的連續影格（1208–1219），實際上只對應一個出血病灶；其餘 24 張陰性影像也來自同一支影片。該影片的標註類別為陳舊血（Blood – hematin），而 Kvasir-Capsule 的訓練與驗證影像皆為鮮血（Blood – fresh）。此外，該子集的真值框只框出面積約 0.8–2.6%（中位數 1.6%）的點狀血跡，與本研究其他出血資料以區域為單位的標註方式不同。由於獨立病灶數僅有一個、類別定義與訓練資料不一致，且標註粒度不同，該子集無法提供具代表性的評估，因此本文主要結果的內部測試集不包含此子集。測試集不參與訓練與模型選擇，排除此子集不影響模型本身，Kvasir-Capsule 的訓練與驗證影像仍保留。'));
+E.push(TCAP('表 A1　Kvasir-Capsule 測試子集結果（36 張；出血框 12）'));
+E.push(TBL(['模型','P','R','F1','mAP50','mAP50-95','逐張影像 AP'],[['FP32（ReLU）','0.003','0.167','0.007','0.001','0.000','0.701'],['INT8 部署','0.002','0.083','0.003','0.000','0.000','0.601']],[24,12,12,12,13,13,14],{left:1}));
+E.push(IMG('x_kc.png',380));E.push(CAP('圖 A1　Kvasir-Capsule 測試子集範例（影格 1212）。綠框為真值（小塊陳舊血），紅框為 FP32 預測（conf 0.1 以上）：模型給出 0.47 的出血信心，但預測框涵蓋大部分影像，與真值框的 IoU 僅 0.015。'));
+E.push(P('在該子集上，FP32 模型對 12 張陽性影像中的 8 張給出 0.38–0.51 的出血信心（INT8 部署模型有 6 張在 0.34–0.51），但預測框涵蓋大範圍區域（預測框面積中位數 15.8%），與小型真值框的 IoU 皆低於 0.05，因此框級 Recall@IoU0.5 為 0、mAP50 接近 0；以逐張影像判讀時 AP 為 0.70（INT8 0.60）。24 張陰性影像中有 7 張出現低信心誤報（多為 0.12–0.21 的泡沫影像）。這表示模型能察覺該病灶的存在，失敗主要來自類別定義與標註粒度的差異。'));
+E.push(TCAP('表 A2　排除前後的內部測試集比較'));
+E.push(TBL(['指標','模型','含 Kvasir-Capsule','排除後'],[
+ ['框級 mAP50（all）','FP32','0.612','0.650'],['','INT8 部署','0.612','0.648'],
+ ['框級 mAP50（出血）','FP32','0.630','0.705'],['','INT8 部署','0.643','0.715'],
+ ['逐張影像 AP（膠囊出血）','FP32','0.943','0.955'],['','INT8 部署','0.937','0.955'],
+ ['逐張影像 R@t_P90（膠囊出血）','FP32','0.902','0.925'],['','INT8 部署','0.848','0.883']],[34,22,22,22],{left:2}));
+const doc=new Document({
+ styles:{default:{document:{run:{font:F,size:24}}},
+  paragraphStyles:[
+   {id:'Title',name:'Title',basedOn:'Normal',run:{font:F,size:36,bold:true},paragraph:{alignment:AlignmentType.CENTER,spacing:{before:0,after:240},keepNext:true}},
+   {id:'Heading1',name:'Heading 1',basedOn:'Normal',next:'Normal',quickFormat:true,run:{font:F,size:30,bold:true},paragraph:{spacing:{before:300,after:160},keepNext:true,outlineLevel:0}},
+   {id:'Heading2',name:'Heading 2',basedOn:'Normal',next:'Normal',quickFormat:true,run:{font:F,size:26,bold:true},paragraph:{spacing:{before:220,after:120},keepNext:true,outlineLevel:1}}]},
+ numbering:{config:[{reference:'b',levels:[{level:0,format:LevelFormat.BULLET,text:'•',alignment:AlignmentType.LEFT,style:{paragraph:{indent:{left:560,hanging:280}}}}]}]},
+ sections:[{properties:{page:{size:{width:11906,height:16838},margin:{top:1440,bottom:1440,left:1440,right:1440}}},
+  footers:{default:new Footer({children:[new Paragraph({alignment:AlignmentType.CENTER,children:[new TextRun({children:[PageNumber.CURRENT],size:18})]})]})},
+  children:E}]});
+Packer.toBuffer(doc).then(b=>{fs.writeFileSync('v8_results.docx',b);console.log('ok')});
