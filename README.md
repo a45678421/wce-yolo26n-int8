@@ -38,6 +38,18 @@ tools/          YOLO-label-viewer 的 GT／預測比對外掛
 | `v10b` | v10 程式（style_aug、PolypGen 單張、PolypsSet）＋ `configs/pipeline_v10b.env` |
 | `v10c` | pipeline.py 加入 BLEED_OVERSAMPLE ＋ `configs/pipeline_v10c.env` |
 
+
+**tag 還沒在 GitHub 上**（雲端這邊沒有推 tag 的權限）。第一次 clone 後，在 clone 下來的資料夾執行一次下面幾行就會建立並上傳（只動 git，不影響正在跑的訓練）：
+
+```powershell
+git tag -a v8   8079e76f1766 -m "v8"
+git tag -a v9   82a1075f7cf0 -m "v9"
+git tag -a v9b  b163770aa85e -m "v9b"
+git tag -a v10b bb5c64dd703c -m "v10b"
+git tag -a v10c fddaddd7f0ad -m "v10c"
+git push --tags
+```
+
 說明：
 - 新參數都有「關閉」的預設值（例如 `BLEED_OVERSAMPLE=1`、`STYLE_AUG=false`、`FP32_FROM_RUN=` 空白），所以**最新的 `src/pipeline.py` 搭配舊的 .env 結果與當時相同**；要逐字重現當時的程式，再用 tag。
 - `v10b` 的 pipeline.py 沒有留存原檔，是把 v10c 版的 BLEED_OVERSAMPLE 相關段落移除後還原的（v10c 只改了那幾段）。5070 工作資料夾裡的 `pipeline_before_v10c.py` 才是原檔，之後有空可以比對一下。
