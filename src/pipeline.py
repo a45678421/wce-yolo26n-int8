@@ -35,6 +35,7 @@ DEFAULTS = {
     "WORKERS": "4",
     "SEED": "42",
     "RUN_SILU_BASELINE": "true",
+    "BLEED_OVERSAMPLE": "1",  # v10c: >1 repeats train images that have a bleeding box (train list file)
     # FP32 (SiLU baseline and ReLU use identical settings)
     "FP32_EPOCHS": "150", "FP32_BATCH": "32", "FP32_PATIENCE": "25",
     "FP32_OPTIMIZER": "auto", "FP32_LR0": "0.001", "FP32_COS_LR": "false",
@@ -158,8 +159,8 @@ def fwd(p):
     return str(p).replace("\\", "/")
 
 
-def write_yaml(path: Path, root: Path, test: str, val: str = "images/val"):
-    path.write_text(f"path: {fwd(root)}\ntrain: images/train\nval: {val}\ntest: {test}\n"
+def write_yaml(path: Path, root: Path, test: str, val: str = "images/val", train: str = "images/train"):
+    path.write_text(f"path: {fwd(root)}\ntrain: {train}\nval: {val}\ntest: {test}\n"
                     "names:\n  0: bleeding\n  1: polyp\nnc: 2\n", encoding="utf-8")
 
 
@@ -211,7 +212,22 @@ def st_data(ctx: Ctx):
     for r in rows[:50]:
         if not (ctx.dataset / r["image"]).exists():
             raise SystemExit(f"manifest 裡的影像不存在：{r['image']}（資料集是否完整複製？）")
-    write_yaml(ctx.data_yaml, ctx.dataset, "images/test")
+    # v10c: BLEED_OVERSAMPLE=k lists every train image with a bleeding box k times (others once) in a train list
+    k = max(1, ctx.i("BLEED_OVERSAMPLE"))
+    train_entry, oversample = "images/train", {}
+    if k > 1:
+        tr = [r for r in rows if r["split"] == "train"]
+        bl = [r for r in tr if int(r["bleeding_boxes"]) > 0]
+        lst = ctx.rt / "lists" / "train_oversampled.txt"
+        lines = [fwd(ctx.dataset / r["image"]) for r in tr] + [fwd(ctx.dataset / r["image"]) for r in bl] * (k - 1)
+        lst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        train_entry = fwd(lst)
+        oversample = {"bleed_oversample": k, "train_images": len(tr), "bleeding_images": len(bl), "train_list_entries": len(lines),
+                      "bleeding_share_before": round(len(bl) / max(1, len(tr)), 4),
+                      "bleeding_share_after": round(len(bl) * k / max(1, len(lines)), 4)}
+        print(f"[data] 出血過採樣 ×{k}：train 清單 {len(tr)} → {len(lines)} 筆，出血影像比例 "
+              f"{oversample['bleeding_share_before']:.1%} → {oversample['bleeding_share_after']:.1%}")
+    write_yaml(ctx.data_yaml, ctx.dataset, "images/test", train=train_entry)
     write_yaml(ctx.rt / "data_test_external.yaml", ctx.dataset, "images/test_external")
 
     def stats(sel):
@@ -243,7 +259,7 @@ def st_data(ctx: Ctx):
     (ctx.rt / "calibration_images.json").write_text(json.dumps(calib, ensure_ascii=False, indent=1), encoding="utf-8")
     mark_done(ctx, "data", {"eval_sets": {k: {kk: v[kk] for kk in v if kk not in ("yaml",)} for k, v in sets.items()},
                             "calibration_by_source": dict(Counter(x["source"] for x in calib)),
-                            "calibration_with_boxes": sum(1 for x in calib if x["box_count"] > 0)})
+                            "calibration_with_boxes": sum(1 for x in calib if x["box_count"] > 0), **oversample})
 
 
 def train_overrides(ctx: Ctx, name, epochs, batch, patience, optimizer, lr0, extra=None):
