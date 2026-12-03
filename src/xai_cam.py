@@ -13,6 +13,9 @@
     python xai_cam.py --env .\\pipeline_v4b_neg10.env --images D:\\some\\frames --name demo_frames
 
 方法
+  * 2026-12-03 修正：影像分數改用 end2end 偵測輸出（和 eval_image_level.py 相同）；梯度目標改為在 Detect 的輸入特徵上
+    重算 one2one 類別 logit（不再退回 one2many 分支）。舊版 INT8 部署模型的息肉分數約 0.01、CAM≈0 就是這個問題。
+    xai_metrics.csv 的 target_score_gap = CAM 目標 logit 與 end2end 分數的差，正常應 ≈0。
   * Grad-CAM（gradcam）：類別專屬。目標 = 該類別在 one2one（NMS-free，部署用）分支上，信心 ≥ --conf 的所有
     anchor 的 logit 總和；若該類別沒有任何偵測，就用信心最高的那一個 anchor（= 解釋「模型最接近認為有病灶的位置」，
     用來看漏判）。梯度對 Detect 的三個輸入特徵圖（P3/P4/P5，stride 8/16/32）計算，三層結果放大到原圖後相加。
@@ -249,8 +252,9 @@ class CamEngine:
         self.det = find_detect(model)
         self.nc = int(self.det.nc)
         self.acts, self.grads = [], []
-        self.branch = "one2one"
+        self.branch = "one2one" if getattr(self.det, "one2one_cv3", None) is not None else "one2many"
         self.warned = False
+        self.warned_gap = False
         self.det.register_forward_pre_hook(self._pre_hook)
 
     def _pre_hook(self, module, args):
@@ -273,6 +277,20 @@ class CamEngine:
             out = self.model(x)
         y, raw = split_output(out)
         return y, raw
+
+    def o2o_logits(self):
+        """(1, nc, A) one2one (deployed, NMS-free) class logits recomputed on the hooked Detect inputs.
+
+        Detect.forward may run the one2one head on detached features (and some ultralytics versions always do),
+        so its own output has no gradient. Re-running only one2one_cv3 on the same feature tensors gives the
+        exact logits the end2end detections come from, with a gradient path back to P3/P4/P5."""
+        import torch
+        cls = getattr(self.det, "one2one_cv3", None)
+        if cls is None or not self.acts:
+            return None
+        b = self.acts[0].shape[0]
+        with torch.enable_grad():
+            return torch.cat([cls[i](self.acts[i]).view(b, self.nc, -1) for i in range(len(self.acts))], -1)
 
     def logits(self, raw):
         lg = raw_logits(raw, self.branch, self.nc)
@@ -339,14 +357,30 @@ def run_image(engine, bgr, methods, classes, conf, per_box, max_boxes):
     y, raw = engine.forward(x)
     nc = engine.nc
     dets = detections(y, conf, nc)
-    lg = engine.logits(raw)[0]  # (nc, A)
+    lg = engine.o2o_logits() if engine.branch == "one2one" else None
+    if lg is None:  # model without a one2one head (non-end2end) -> raw branch logits
+        lg = engine.logits(raw)
+    lg = lg[0]  # (nc, A)
     prob = lg.sigmoid()
-    out = {"dets": dets, "cams": {}, "score": {}, "box_cams": []}
+    e2e = y is not None and y.shape[-1] == 6
+    out = {"dets": dets, "cams": {}, "score": {}, "score_gap": {}, "box_cams": []}
     gmethods = [m for m in methods if m in CLASS_AWARE]
     for cname in classes:
         c = CLS_ID[cname]
         p = prob[c]
-        out["score"][cname] = float(p.detach().max())
+        pmax = float(p.detach().max())
+        if e2e:  # image score = same definition as eval_image_level.py (max end2end confidence of this class)
+            yc = y[0].detach()
+            sel_c = yc[:, 5].round() == c
+            sc = float(yc[sel_c, 4].max()) if bool(sel_c.any()) else 0.0
+            out["score_gap"][cname] = abs(sc - pmax) if bool(sel_c.any()) else 0.0
+        else:
+            sc = pmax
+            out["score_gap"][cname] = 0.0
+        out["score"][cname] = sc
+        if out["score_gap"][cname] > 0.02 and not engine.warned_gap:
+            log(f"  ! {cname}：CAM 目標 logit（max {pmax:.3f}）和 end2end 偵測分數（{sc:.3f}）不一致，請回報")
+            engine.warned_gap = True
         if not gmethods:
             continue
         sel = p >= conf
@@ -355,12 +389,9 @@ def run_image(engine, bgr, methods, classes, conf, per_box, max_boxes):
             sel[int(p.argmax())] = True
         target = lg[c][sel].sum()
         cams, ok = engine.grad_cams(target, gmethods)
-        if not ok and engine.branch == "one2one":
-            if not engine.warned:
-                log("  ! one2one 分支沒有梯度回到特徵圖（此 ultralytics 版本會 detach），改用 one2many 分支計算 CAM")
-                engine.warned = True
-            engine.branch = "one2many"
-            return run_image(engine, bgr, methods, classes, conf, per_box, max_boxes)
+        if not ok and not engine.warned:
+            log(f"  ! {cname}：CAM 目標沒有梯度回到特徵圖（熱力圖會是 0），請回報")
+            engine.warned = True
         for m, cam in cams.items():
             out["cams"][(m, cname)] = cam
     if "eigencam" in methods:
@@ -999,6 +1030,7 @@ def main():
                        "domain": domain_of(r), "pick": pick, "picked_for": cname or "", "model": mname,
                        "method": m, "class": kc, "gt_boxes": len(gt_c),
                        "image_score": "" if kc == "all" else f"{res['score'][kc]:.4f}",
+                       "target_score_gap": "" if kc == "all" else f"{res['score_gap'][kc]:.4f}",
                        "detections": sum(1 for d in dets if kc == "all" or d[0] == CLS_ID[kc]),
                        "energy_in_gt": "", "gt_area_frac": "", "energy_ratio": "", "pointing_hit": "",
                        "mask_input": a.mask_input, "border_found": int(border),
