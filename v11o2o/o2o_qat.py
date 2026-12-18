@@ -157,3 +157,22 @@ def wrap_trainer(QuantTrainer, s: dict):
             return r
 
     return O2OQuantTrainer
+
+
+# --------------------------------------------------------------------------- deployment graph with ONLY the one2one head
+def make_o2o_only(model: nn.Module, export: bool = True) -> int:
+    """Keep only the one2one (NMS-free) branch: one2one_cv2/cv3 take the place of cv2/cv3 and the one2many convs are
+    dropped. Output = (B, 4 + nc, anchors): decoded boxes (xywh, input pixels) + sigmoid class scores of the one2one
+    head, no TopK / NMS in the graph. Image score of a class = max over anchors (identical to the max of the
+    end2end top-k output). export=True -> forward returns the tensor only (no raw prediction dict)."""
+    hs = detect_heads(model)
+    if not hs:
+        raise SystemExit("模型沒有 one2one（NMS-free）分支")
+    for h in hs:
+        box, cls = h.one2one_cv2, h.one2one_cv3
+        h.one2one_cv2 = None
+        h.one2one_cv3 = None
+        h.cv2, h.cv3 = box, cls
+        h.end2end = False
+        h.export = export
+    return len(hs)
